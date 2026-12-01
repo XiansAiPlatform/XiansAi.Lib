@@ -32,6 +32,7 @@ public class ContactCollectionTests : IDisposable
 
     private readonly Mock<HttpMessageHandler> _httpMessageHandler;
     private readonly HttpClient _httpClient;
+    private readonly List<HttpResponseMessage> _responses = new();
 
     public ContactCollectionTests()
     {
@@ -46,6 +47,10 @@ public class ContactCollectionTests : IDisposable
 
     public void Dispose()
     {
+        foreach (var response in _responses)
+        {
+            response.Dispose();
+        }
         _httpClient?.Dispose();
         XiansContext.CleanupForTests();
     }
@@ -172,6 +177,10 @@ public class ContactCollectionTests : IDisposable
         Action<HttpRequestMessage>? captureRequest = null,
         Action<string>? captureBody = null)
     {
+        // Disposed with the test (Dispose), together with its content.
+        var response = new HttpResponseMessage(statusCode) { Content = content };
+        _responses.Add(response);
+
         _httpMessageHandler.Protected()
             .Setup<Task<HttpResponseMessage>>(
                 "SendAsync",
@@ -185,7 +194,7 @@ public class ContactCollectionTests : IDisposable
                     captureBody(req.Content.ReadAsStringAsync(ct).GetAwaiter().GetResult());
                 }
             })
-            .ReturnsAsync(new HttpResponseMessage(statusCode) { Content = content });
+            .ReturnsAsync(response);
     }
 
     private XiansAgent CreateAgent(bool systemScoped)
