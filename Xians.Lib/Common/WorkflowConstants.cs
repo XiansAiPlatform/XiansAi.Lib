@@ -93,6 +93,8 @@ public static class WorkflowConstants
         public const string AgentExists = "api/agent/agents/exists";
         /// <summary>Base path for agent builtin webhook management (create, list, delete) for the calling agent's tenant.</summary>
         public const string AgentWebhooks = "api/agent/webhooks";
+        /// <summary>Endpoint to email every notification contact of the calling agent's tenant.</summary>
+        public const string ContactEmail = "api/agent/contacts/email";
     }
 
     /// <summary>
