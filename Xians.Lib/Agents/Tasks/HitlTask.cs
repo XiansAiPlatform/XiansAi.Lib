@@ -76,6 +76,8 @@ public class HitlTask
 
     /// <summary>
     /// Gets the current task information.
+    /// Works for closed tasks even when the agent version that started them has no worker.
+    /// Throws <see cref="TaskWorkerUnavailableException"/> for a running task with no worker.
     /// </summary>
     public async Task<TaskInfo> GetInfoAsync()
     {

@@ -319,7 +319,9 @@ public static class TaskWorkflowService
     }
 
     /// <summary>
-    /// Queries the current status of a task workflow from outside a workflow context.
+    /// Gets the current state of a task workflow from outside a workflow context.
+    /// Closed tasks are read from workflow history and need no worker. Running tasks are queried;
+    /// throws <see cref="TaskWorkerUnavailableException"/> when no worker answers in time.
     /// </summary>
     public static async Task<TaskInfo> QueryTaskInfoAsync(
         ITemporalClient client,
@@ -328,7 +330,7 @@ public static class TaskWorkflowService
         string taskId)
     {
         var handle = GetTaskHandleForClient(client, agentName, tenantId, taskId);
-        return await handle.QueryAsync<TaskInfo>("GetTaskInfo", Array.Empty<object>());
+        return await TaskInfoReader.ReadAsync(handle);
     }
 
     /// <summary>
