@@ -66,9 +66,11 @@ public class RealServerTaskTests : RealServerTestBase, IAsyncLifetime
                 return await _platformAgent!.Tasks.QueryTaskInfoAsync(
                     client, TestTenantId, taskId);
             }
-            catch (Temporalio.Exceptions.RpcException ex) when (
-                ex.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase) ||
-                ex.Message.Contains("worker could process", StringComparison.OrdinalIgnoreCase))
+            catch (Exception ex) when (
+                ex is Xians.Lib.Agents.Tasks.TaskWorkerUnavailableException ||
+                (ex is Temporalio.Exceptions.RpcException &&
+                 (ex.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase) ||
+                  ex.Message.Contains("worker could process", StringComparison.OrdinalIgnoreCase))))
             {
                 if (attempt == maxAttempts)
                     throw;
