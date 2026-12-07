@@ -10,6 +10,7 @@ using Xians.Lib.Logging;
 using Xians.Lib.Agents.Scheduling;
 using Xians.Lib.Agents.Secrets;
 using Xians.Lib.Agents.Webhooks;
+using Xians.Lib.Agents.Contacts;
 using Xians.Lib.Temporal.Workflows.Activations;
 
 namespace Xians.Lib.Agents.Core;
@@ -60,6 +61,12 @@ public class XiansAgent
     /// (create, list, delete) for the current tenant. Agent and activation are resolved automatically.
     /// </summary>
     public WebhookCollection Webhooks { get; private set; }
+
+    /// <summary>
+    /// Gets the contact collection for reaching the notification contacts of the current tenant
+    /// (Agent Studio → Contacts), e.g. emailing them when something fails.
+    /// </summary>
+    public ContactCollection Contacts { get; private set; }
 
     /// <summary>
     /// Gets the tenant-scoped accessor for inspecting other agents in the current tenant
@@ -148,6 +155,7 @@ public class XiansAgent
         Schedules = new ScheduleCollection(this, TemporalService);
         Secrets = new SecretVaultCollection(this);
         Webhooks = new WebhookCollection(this);
+        Contacts = new ContactCollection(this);
         Tenant = new TenantAgents(this);
 
         // Register this agent in the static context
