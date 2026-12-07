@@ -24,7 +24,7 @@ var recipients = await XiansContext.CurrentAgent.Contacts.SendEmailAsync(
 
 | Called from | What happens |
 |-------------|--------------|
-| Workflow | Runs as the built-in `ContactActivities.SendContactEmailAsync` activity (2 min timeout, up to 3 attempts) |
+| Workflow | Runs as the built-in `ContactActivities.SendContactEmailAsync` activity |
 | Activity / other code | Calls the server directly over HTTP |
 
 ## Errors
@@ -32,16 +32,13 @@ var recipients = await XiansContext.CurrentAgent.Contacts.SendEmailAsync(
 | Situation | Activity / direct call | Workflow |
 |-----------|------------------------|----------|
 | Empty subject or body | `ArgumentException` | `ArgumentException` (before the activity is scheduled) |
-| Server rejects the request (4xx) | `HttpRequestException` with `StatusCode` | `ActivityFailureException`, **not retried** |
-| Server error (5xx) / network error | `HttpRequestException` | `ActivityFailureException` after the retries |
-
-A rejected request is never retried, so contacts don't get the same email twice.
+| Server rejects the request or is unreachable | `HttpRequestException` (with `StatusCode` when the server answered) | `ActivityFailureException` |
 
 ## Best Practices
 
 - **Treat notifications as best-effort.** Catch failures so a notification problem never fails the run itself.
 - **Keep secrets and customer data out of the body.** Everything you send is emailed as-is to every contact.
-- **Keep the subject short and on one line.** The server replaces line breaks and caps the length.
+- **Keep the subject short and on one line.**
 
 ## Server API
 

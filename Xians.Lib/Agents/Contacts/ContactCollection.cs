@@ -38,9 +38,7 @@ public class ContactCollection
     /// <exception cref="ArgumentException">Thrown when the subject or body is empty.</exception>
     /// <exception cref="InvalidOperationException">Thrown when the HTTP service is not configured (activity context).</exception>
     /// <exception cref="HttpRequestException">Thrown when the server rejects the request (activity context).</exception>
-    /// <exception cref="Temporalio.Exceptions.ActivityFailureException">
-    /// Thrown in a workflow when the request fails; a rejected request (4xx) is not retried, a server error (5xx) is.
-    /// </exception>
+    /// <exception cref="Temporalio.Exceptions.ActivityFailureException">Thrown in a workflow when the request fails.</exception>
     public Task<int> SendEmailAsync(string subject, string body, CancellationToken cancellationToken = default)
     {
         ValidationHelper.ValidateRequired(subject, nameof(subject));

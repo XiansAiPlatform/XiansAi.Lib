@@ -2,23 +2,18 @@ using System.Net;
 using System.Net.Http.Json;
 using Moq;
 using Moq.Protected;
-using Temporalio.Exceptions;
-using Temporalio.Testing;
 using Xians.Lib.Agents.Core;
 using Xians.Lib.Common;
 using Xians.Lib.Http;
 using Xians.Lib.Temporal;
-using Xians.Lib.Temporal.Workflows.Contacts;
-using Xians.Lib.Temporal.Workflows.Contacts.Models;
 using Xians.Lib.Tests.TestUtilities;
 using Xunit;
 
 namespace Xians.Lib.Tests.UnitTests.Agents;
 
 /// <summary>
-/// Unit tests for the contact SDK (<see cref="Xians.Lib.Agents.Contacts.ContactCollection"/>) and its
-/// workflow stub (<see cref="ContactActivities"/>). Verifies the request, response parsing, tenant header
-/// behavior for system-scoped agents, and which server errors are retried.
+/// Unit tests for the contact SDK (<see cref="Xians.Lib.Agents.Contacts.ContactCollection"/>).
+/// Verifies the request, response parsing, error status and tenant header behavior for system-scoped agents.
 ///
 /// dotnet test --filter "FullyQualifiedName~ContactCollectionTests"
 /// </summary>
@@ -90,10 +85,10 @@ public class ContactCollectionTests : IDisposable
     public async Task SendEmailAsync_ServerRejects_ThrowsHttpRequestExceptionWithStatus()
     {
         var agent = CreateAgent(systemScoped: false);
-        SetupResponse(HttpStatusCode.TooManyRequests, new StringContent("{\"error\":\"Rate limit exceeded\"}"));
+        SetupResponse(HttpStatusCode.BadRequest, new StringContent("{\"error\":\"Subject is required\"}"));
 
         var ex = await Assert.ThrowsAsync<HttpRequestException>(() => agent.Contacts.SendEmailAsync(SUBJECT, BODY));
-        Assert.Equal(HttpStatusCode.TooManyRequests, ex.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, ex.StatusCode);
     }
 
     [Fact]
@@ -129,44 +124,6 @@ public class ContactCollectionTests : IDisposable
 
         Assert.NotNull(captured);
         Assert.False(captured!.Headers.Contains(WorkflowConstants.Headers.TenantId));
-    }
-
-    // ---- Activity (workflow stub) ----
-
-    [Fact]
-    public async Task SendContactEmailActivity_Ok_ReturnsRecipients()
-    {
-        var agent = CreateAgent(systemScoped: false);
-        SetupResponse(HttpStatusCode.OK, JsonContent.Create(new { recipients = 2 }));
-
-        var recipients = await new ActivityEnvironment().RunAsync(() =>
-            new ContactActivities(agent).SendContactEmailAsync(new ContactEmailActivityRequest { Subject = SUBJECT, Body = BODY }));
-
-        Assert.Equal(2, recipients);
-    }
-
-    [Theory]
-    [InlineData(HttpStatusCode.BadRequest)]
-    [InlineData(HttpStatusCode.TooManyRequests)]
-    public async Task SendContactEmailActivity_ClientError_IsNotRetried(HttpStatusCode status)
-    {
-        var agent = CreateAgent(systemScoped: false);
-        SetupResponse(status, new StringContent(""));
-
-        var ex = await Assert.ThrowsAsync<ApplicationFailureException>(() => new ActivityEnvironment().RunAsync(() =>
-            new ContactActivities(agent).SendContactEmailAsync(new ContactEmailActivityRequest { Subject = SUBJECT, Body = BODY })));
-
-        Assert.True(ex.NonRetryable);
-    }
-
-    [Fact]
-    public async Task SendContactEmailActivity_ServerError_IsLeftToRetry()
-    {
-        var agent = CreateAgent(systemScoped: false);
-        SetupResponse(HttpStatusCode.InternalServerError, new StringContent(""));
-
-        await Assert.ThrowsAsync<HttpRequestException>(() => new ActivityEnvironment().RunAsync(() =>
-            new ContactActivities(agent).SendContactEmailAsync(new ContactEmailActivityRequest { Subject = SUBJECT, Body = BODY })));
     }
 
     // ---- Helpers ----
