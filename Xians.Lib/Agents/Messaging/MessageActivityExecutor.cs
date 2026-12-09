@@ -65,6 +65,23 @@ internal class MessageActivityExecutor : ContextAwareActivityExecutor<MessageAct
     }
 
     /// <summary>
+    /// Stores a tool-call record using context-aware execution.
+    /// </summary>
+    public async Task SendToolCallAsync(SendToolCallRequest request)
+    {
+        await ExecuteAsync(
+            act => act.SendToolCallAsync(request),
+            svc => svc.SendToolCallAsync(request),
+            operationName: "SendToolCall");
+    }
+
+    /// <summary>
+    /// Rebuilds a size-cap rejection as <see cref="ToolCallTooLargeException"/> in workflow code.
+    /// </summary>
+    protected override Exception? TranslateActivityFailure(ApplicationFailureException failure)
+        => ToolCallTooLargeException.FromFailure(failure);
+
+    /// <summary>
     /// Gets the last task ID using context-aware execution.
     /// </summary>
     public async Task<string?> GetLastTaskIdAsync(GetLastTaskIdRequest request)

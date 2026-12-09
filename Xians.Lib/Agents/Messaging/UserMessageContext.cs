@@ -242,7 +242,22 @@ public class UserMessageContext
     /// <param name="page">The page number to retrieve (default: 1).</param>
     /// <param name="pageSize">The number of messages per page (default: 10).</param>
     /// <returns>A list of DbMessage objects representing the chat history.</returns>
-    public virtual async Task<List<DbMessage>> GetChatHistoryAsync(int page = 1, int pageSize = 10)
+    public virtual Task<List<DbMessage>> GetChatHistoryAsync(int page = 1, int pageSize = 10)
+    {
+        return GetChatHistoryAsync(page, pageSize, includeTypes: null);
+    }
+
+    /// <summary>
+    /// Retrieves paginated history of the given message types, newest first, in one list. Each message
+    /// carries its <see cref="DbMessage.MessageType"/>; a tool-call record also has <see cref="DbMessage.ToolCall"/>.
+    /// Null or empty <paramref name="includeTypes"/> behaves exactly like <see cref="GetChatHistoryAsync(int, int)"/>.
+    /// Works in both workflow and activity contexts.
+    /// </summary>
+    /// <param name="page">The page number to retrieve.</param>
+    /// <param name="pageSize">The number of messages per page, counting every returned type.</param>
+    /// <param name="includeTypes">The message types to return, for example Chat and ToolCall.</param>
+    public virtual async Task<List<DbMessage>> GetChatHistoryAsync(
+        int page, int pageSize, IReadOnlyCollection<HistoryMessageType>? includeTypes)
     {
         
         Console.WriteLine($"***** Fetching chat history: WorkflowId={_cachedWorkflowId}, ParticipantId={Message.ParticipantId}, Page={page}, PageSize={pageSize}, Tenant={Message.TenantId}");
@@ -256,6 +271,7 @@ public class UserMessageContext
 
         // Shared business logic: Build request
         var request = BuildMessageHistoryRequest( page, pageSize);
+        request.IncludeTypes = includeTypes is { Count: > 0 } ? includeTypes.ToList() : null;
 
         // Context-aware execution via executor
         if (_executor == null)
@@ -270,6 +286,46 @@ public class UserMessageContext
             Message.TenantId);
 
         return messages;
+    }
+
+    /// <summary>
+    /// Stores a tool call the agent made in this conversation, so the agent can read it back with
+    /// <c>GetChatHistoryAsync(page, pageSize, [HistoryMessageType.Chat, HistoryMessageType.ToolCall])</c>
+    /// on a later turn. Users never see it. Storing the same <paramref name="callId"/> again replaces the
+    /// record, so the call can be stored first and its result added after it.
+    /// Works in both workflow and activity contexts.
+    /// </summary>
+    /// <param name="callId">The model's id for this call, unique within the conversation.</param>
+    /// <param name="toolName">The name of the tool that was called.</param>
+    /// <param name="arguments">The arguments, serialized as JSON and returned exactly as given.</param>
+    /// <param name="result">The result, serialized as JSON; null when it is not known yet.</param>
+    /// <exception cref="ToolCallTooLargeException">
+    /// Arguments and result together exceed the platform's size cap; nothing was stored. Trim and store again.
+    /// </exception>
+    public virtual async Task SendToolCallAsync(string callId, string toolName, object? arguments, object? result = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(callId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
+
+        if (_executor == null)
+        {
+            throw new InvalidOperationException("MessageActivityExecutor is not available. This typically means the context was created outside a workflow and no agent is registered.");
+        }
+
+        var request = new SendToolCallRequest
+        {
+            ParticipantId = Message.ParticipantId,
+            WorkflowId = _cachedWorkflowId ?? XiansContext.WorkflowId ?? throw new InvalidOperationException("WorkflowId is required"),
+            WorkflowType = XiansContext.WorkflowType,
+            Scope = Message.Scope,
+            TenantId = Message.TenantId,
+            CallId = callId,
+            ToolName = toolName,
+            Arguments = arguments,
+            Result = result
+        };
+
+        await _executor.SendToolCallAsync(request);
     }
 
     /// <summary>
