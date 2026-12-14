@@ -1,3 +1,4 @@
+using Temporalio.Worker.Tuning;
 using Xians.Lib.Agents.Workflows.Models;
 
 namespace Xians.Lib.Tests.UnitTests.Agents;
@@ -85,6 +86,54 @@ public class WorkflowOptionsTests
 
         // The worker uses the clone, so the value must be copied.
         Assert.Equal(TimeSpan.FromSeconds(90), clone.GracefulShutdownTimeout);
+    }
+
+    [Fact]
+    public void Tuner_AndMaxConcurrentActivities_DefaultToNull()
+    {
+        var options = new WorkflowOptions();
+
+        Assert.Null(options.Tuner);
+        Assert.Null(options.MaxConcurrentActivities);
+        Assert.False(options.IsMaxConcurrentExplicitlySet);
+    }
+
+    [Fact]
+    public void Clone_CarriesTunerAndMaxConcurrentActivities()
+    {
+        var tuner = WorkerTuner.CreateResourceBased(
+            targetMemoryUsage: 0.75,
+            targetCpuUsage: 0.80,
+            workflowOptions: new ResourceBasedSlotSupplierOptions(MinimumSlots: 2, MaximumSlots: 40),
+            activityOptions: new ResourceBasedSlotSupplierOptions(MinimumSlots: 2, MaximumSlots: 20));
+
+        var options = new WorkflowOptions
+        {
+            Tuner = tuner,
+            MaxConcurrentActivities = 25
+        };
+
+        var clone = InvokeClone(options);
+
+        Assert.Same(tuner, clone.Tuner);
+        Assert.Equal(25, clone.MaxConcurrentActivities);
+        Assert.False(clone.IsMaxConcurrentExplicitlySet);
+    }
+
+    [Fact]
+    public void Clone_PreservesExplicitMaxConcurrentFlag()
+    {
+        var defaultClone = InvokeClone(new WorkflowOptions());
+        Assert.False(defaultClone.IsMaxConcurrentExplicitlySet);
+        Assert.Equal(100, defaultClone.MaxConcurrent);
+
+        var explicitDefaultClone = InvokeClone(new WorkflowOptions { MaxConcurrent = 100 });
+        Assert.True(explicitDefaultClone.IsMaxConcurrentExplicitlySet);
+        Assert.Equal(100, explicitDefaultClone.MaxConcurrent);
+
+        var explicitCustomClone = InvokeClone(new WorkflowOptions { MaxConcurrent = 20 });
+        Assert.True(explicitCustomClone.IsMaxConcurrentExplicitlySet);
+        Assert.Equal(20, explicitCustomClone.MaxConcurrent);
     }
 
     /// <summary>

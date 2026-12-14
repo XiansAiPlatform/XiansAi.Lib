@@ -1,8 +1,10 @@
+using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Temporalio.Common;
 using Temporalio.Exceptions;
 using Temporalio.Extensions.OpenTelemetry;
 using Temporalio.Worker;
+using Temporalio.Worker.Tuning;
 using Xians.Lib.Agents.Messaging;
 using Xians.Lib.Agents.Workflows.Models;
 using Xians.Lib.Common.MultiTenancy;
@@ -329,68 +331,15 @@ public class XiansWorkflow
         // Get task queue name (calculated lazily via property)
         var taskQueue = TaskQueue;
 
-        // Sticky cache size. Left unset, Temporal applies its own default of 10,000 executions per worker,
-        // and an agent process runs one worker per defined workflow — so a handful of definitions can retain
-        // tens of thousands of executions, mostly in native memory the GC cannot reclaim and a heap dump does
-        // not show. Eviction is LRU by count with no TTL, so the cache never gives memory back on its own.
-        //
-        // Zero is passed through untouched: Temporal treats it as "disable sticky execution entirely", which
-        // is a legitimate choice for a worker whose executions are numerous and mostly idle — nothing is
-        // retained, at the cost of replaying history on every workflow task. Any other value is floored at the
-        // concurrent task count, because a non-zero cache smaller than the number of tasks in flight would
-        // evict an execution that is still being worked on and thrash on every one of them.
-        var maxCachedWorkflows = Options.MaxCachedWorkflows <= 0
-            ? 0
-            : Math.Max(Options.MaxCachedWorkflows, Workers);
-
-        // Create worker options
-        // MaxConcurrentWorkflowTasks defaults to 100 (Temporal's default) but can be customized
-        var workerOptions = new TemporalWorkerOptions(taskQueue: taskQueue)
-        {
-            MaxConcurrentWorkflowTasks = Workers,
-            MaxCachedWorkflows = maxCachedWorkflows,
-            // On shutdown, let running activities finish first.
-            GracefulShutdownTimeout = Options.GracefulShutdownTimeout < TimeSpan.Zero
-                ? TimeSpan.Zero
-                : Options.GracefulShutdownTimeout,
-            LoggerFactory = Xians.Lib.Common.Infrastructure.LoggerFactory.CreateLoggerFactoryWithApiLogging(enableApiLogging: true),
-            // Automatically propagate OpenTelemetry trace context into workflows and activities.
-            // No-op when no TracerProvider is configured (safe to keep always enabled).
-            Interceptors = [new TracingInterceptor(), new Xians.Lib.Temporal.InitiatedByInterceptor()],
-            // Treat nondeterminism errors as workflow failures (instead of retrying the task forever).
-            // This terminates the stuck run so the next SignalWithStart creates a fresh execution.
-            // Activation exceptions are rethrown as typed .NET exceptions by SubWorkflowService
-            // inside workflows; registering them here makes them fail the workflow execution
-            // when uncaught, rather than suspending the workflow via task retries.
-            WorkflowFailureExceptionTypes =
-            [
-                typeof(WorkflowNondeterminismException),
-                typeof(Workflows.ActivationNotFoundException),
-                typeof(Workflows.ActivationDeactivatedException)
-            ]
-        };
-
-        // Opt-in Temporal Worker Deployment Versioning.
-        // When enabled, tag this worker with a Worker Deployment Version so Temporal routes tasks to
-        // compatible workers and new builds roll out without breaking in-flight (Pinned) executions.
-        // When the resolver returns null, DeploymentOptions is left untouched — the worker is exactly
-        // today's unversioned worker.
-        var versioning = WorkerVersioningResolver.Resolve(_agent.Options?.WorkerVersioning, _agent.Name);
-        if (versioning != null)
-        {
-            workerOptions.DeploymentOptions = new WorkerDeploymentOptions(
-                new WorkerDeploymentVersion(versioning.DeploymentName, versioning.BuildId),
-                useWorkerVersioning: true)
-            {
-                DefaultVersioningBehavior = versioning.DefaultBehavior
-            };
-
-            _logger.LogInformation(
-                "Worker versioning enabled for '{WorkflowType}': deployment '{DeploymentName}', build '{BuildId}', " +
-                "default behavior {Behavior} (queue '{TaskQueue}')",
-                WorkflowType, versioning.DeploymentName, versioning.BuildId,
-                workerOptions.DeploymentOptions.DefaultVersioningBehavior, taskQueue);
-        }
+        // Build Temporal worker options (tuner or fixed concurrency, sticky cache, versioning, interceptors)
+        var workerOptions = BuildWorkerOptions(
+            taskQueue: taskQueue,
+            options: Options,
+            workerVersioning: _agent.Options?.WorkerVersioning,
+            agentName: _agent.Name,
+            workflowType: WorkflowType,
+            workerLoggerFactory: Xians.Lib.Common.Infrastructure.LoggerFactory.CreateLoggerFactoryWithApiLogging(enableApiLogging: true),
+            logger: _logger);
 
         // Initialize registrars
         var workflowRegistrar = new WorkflowRegistrar(_logger);
@@ -398,7 +347,7 @@ public class XiansWorkflow
 
         // Register workflow and activities
         int totalActivityCount = 0;
-        
+
         if (_isBuiltIn)
         {
             workflowRegistrar.RegisterBuiltInWorkflow(workerOptions, WorkflowType, _workflowClassType!);
@@ -407,27 +356,35 @@ public class XiansWorkflow
         else
         {
             workflowRegistrar.RegisterCustomWorkflow(workerOptions, WorkflowType, _workflowClassType!);
-            
+
             // Register user activities first
             totalActivityCount += activityRegistrar.RegisterUserActivityInstances(
                 workerOptions, WorkflowType, _activityInstances);
             totalActivityCount += activityRegistrar.RegisterUserActivityTypes(
                 workerOptions, WorkflowType, _activityTypes);
-            
+
             // Then register system activities (always available)
             totalActivityCount += activityRegistrar.RegisterSystemActivities(workerOptions, WorkflowType);
         }
 
-        // Create a single worker with configured concurrency
-        // Using MaxConcurrentWorkflowTasks instead of multiple worker instances
+        // Create a single worker with configured concurrency or worker tuner
         // This is the recommended Temporal pattern and avoids worker registry warnings
         var worker = new TemporalWorker(client, workerOptions);
 
         try
         {
-            _logger.LogDebug(
-                "✓ Worker listening on queue '{TaskQueue}' (max concurrent: {MaxConcurrent}, sticky cache: {MaxCachedWorkflows})",
-                taskQueue, Workers, maxCachedWorkflows);
+            if (Options.Tuner != null)
+            {
+                _logger.LogDebug(
+                    "✓ Worker listening on queue '{TaskQueue}' (tuner: {Tuner}, sticky cache: {MaxCachedWorkflows})",
+                    taskQueue, DescribeConcurrency(Options), workerOptions.MaxCachedWorkflows);
+            }
+            else
+            {
+                _logger.LogDebug(
+                    "✓ Worker listening on queue '{TaskQueue}' (max concurrent: {MaxConcurrent}, sticky cache: {MaxCachedWorkflows})",
+                    taskQueue, DescribeConcurrency(Options), workerOptions.MaxCachedWorkflows);
+            }
 
             // Run the worker until cancellation
             await worker.ExecuteAsync(cancellationToken);
@@ -455,6 +412,180 @@ public class XiansWorkflow
             }
         }
     }
+
+    /// <summary>
+    /// Resolves the sticky workflow cache size for a worker.
+    /// Zero and negative values disable sticky execution (<c>0</c>).
+    /// When <see cref="WorkflowOptions.Tuner"/> is not set, positive values are floored at
+    /// <see cref="WorkflowOptions.MaxConcurrent"/> to prevent cache thrashing. When a tuner is set,
+    /// positive values are passed through unchanged so tight container limits are not silently raised
+    /// to the unused <see cref="WorkflowOptions.MaxConcurrent"/> default.
+    /// </summary>
+    internal static int ResolveMaxCachedWorkflows(WorkflowOptions options)
+    {
+        if (options.MaxCachedWorkflows <= 0)
+        {
+            return 0;
+        }
+
+        return options.Tuner != null
+            ? options.MaxCachedWorkflows
+            : Math.Max(options.MaxCachedWorkflows, options.MaxConcurrent);
+    }
+
+    /// <summary>
+    /// Builds the <see cref="TemporalWorkerOptions"/> for a workflow worker.
+    /// Kept internal and static so concurrency, tuner, sticky cache, shutdown timeout, and versioning
+    /// wiring can be unit-tested directly via <c>InternalsVisibleTo("Xians.Lib.Tests")</c>.
+    /// </summary>
+    internal static TemporalWorkerOptions BuildWorkerOptions(
+        string taskQueue,
+        WorkflowOptions options,
+        WorkerVersioningOptions? workerVersioning,
+        string agentName,
+        string workflowType,
+        ILoggerFactory workerLoggerFactory,
+        ILogger logger)
+    {
+        // Sticky cache size. Left unset, Temporal applies its own default of 10,000 executions per worker,
+        // and an agent process runs one worker per defined workflow — so a handful of definitions can retain
+        // tens of thousands of executions, mostly in native memory the GC cannot reclaim and a heap dump does
+        // not show. Eviction is LRU by count with no TTL, so the cache never gives memory back on its own.
+        //
+        // Zero is passed through untouched: Temporal treats it as "disable sticky execution entirely", which
+        // is a legitimate choice for a worker whose executions are numerous and mostly idle — nothing is
+        // retained, at the cost of replaying history on every workflow task. Without a tuner, any positive
+        // value is floored at the concurrent task count so a non-zero cache smaller than the number of tasks
+        // in flight does not thrash. With a tuner, positive values pass through unchanged.
+        var maxCachedWorkflows = ResolveMaxCachedWorkflows(options);
+
+        var workerOptions = new TemporalWorkerOptions(taskQueue: taskQueue)
+        {
+            MaxCachedWorkflows = maxCachedWorkflows,
+            // On shutdown, let running activities finish first.
+            GracefulShutdownTimeout = options.GracefulShutdownTimeout < TimeSpan.Zero
+                ? TimeSpan.Zero
+                : options.GracefulShutdownTimeout,
+            LoggerFactory = workerLoggerFactory,
+            // Automatically propagate OpenTelemetry trace context into workflows and activities.
+            // No-op when no TracerProvider is configured (safe to keep always enabled).
+            Interceptors = [new TracingInterceptor(), new Xians.Lib.Temporal.InitiatedByInterceptor()],
+            // Treat nondeterminism errors as workflow failures (instead of retrying the task forever).
+            // This terminates the stuck run so the next SignalWithStart creates a fresh execution.
+            // Activation exceptions are rethrown as typed .NET exceptions by SubWorkflowService
+            // inside workflows; registering them here makes them fail the workflow execution
+            // when uncaught, rather than suspending the workflow via task retries.
+            WorkflowFailureExceptionTypes =
+            [
+                typeof(WorkflowNondeterminismException),
+                typeof(Workflows.ActivationNotFoundException),
+                typeof(Workflows.ActivationDeactivatedException)
+            ]
+        };
+
+        // Temporal's TemporalWorkerOptions.Tuner is mutually exclusive with MaxConcurrentWorkflowTasks,
+        // MaxConcurrentActivities, MaxConcurrentLocalActivities, and MaxConcurrentNexusTasks.
+        if (options.Tuner != null)
+        {
+            if (options.IsMaxConcurrentExplicitlySet || options.MaxConcurrentActivities.HasValue)
+            {
+                logger.LogWarning(
+                    "Workflow '{WorkflowType}' specifies both Tuner and fixed concurrency limits " +
+                    "(MaxConcurrent / MaxConcurrentActivities). Temporal's WorkerTuner is mutually " +
+                    "exclusive with fixed limits; Tuner will be used and fixed limits will be ignored.",
+                    workflowType);
+            }
+
+            workerOptions.Tuner = options.Tuner;
+        }
+        else
+        {
+            workerOptions.MaxConcurrentWorkflowTasks = options.MaxConcurrent;
+
+            if (options.MaxConcurrentActivities is int maxActivities)
+            {
+                if (maxActivities < 1)
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(options.MaxConcurrentActivities),
+                        maxActivities,
+                        "MaxConcurrentActivities must be at least 1.");
+                }
+
+                workerOptions.MaxConcurrentActivities = maxActivities;
+            }
+        }
+
+        // Opt-in Temporal Worker Deployment Versioning.
+        // When enabled, tag this worker with a Worker Deployment Version so Temporal routes tasks to
+        // compatible workers and new builds roll out without breaking in-flight (Pinned) executions.
+        // When the resolver returns null, DeploymentOptions is left untouched — the worker is exactly
+        // today's unversioned worker.
+        var versioning = WorkerVersioningResolver.Resolve(workerVersioning, agentName);
+        if (versioning != null)
+        {
+            workerOptions.DeploymentOptions = new WorkerDeploymentOptions(
+                new WorkerDeploymentVersion(versioning.DeploymentName, versioning.BuildId),
+                useWorkerVersioning: true)
+            {
+                DefaultVersioningBehavior = versioning.DefaultBehavior
+            };
+
+            logger.LogInformation(
+                "Worker versioning enabled for '{WorkflowType}': deployment '{DeploymentName}', build '{BuildId}', " +
+                "default behavior {Behavior} (queue '{TaskQueue}')",
+                workflowType, versioning.DeploymentName, versioning.BuildId,
+                workerOptions.DeploymentOptions.DefaultVersioningBehavior, taskQueue);
+        }
+
+        return workerOptions;
+    }
+
+    /// <summary>
+    /// Formats a concise human-readable description of a workflow's concurrency or worker tuner configuration
+    /// for startup summaries and debug logs.
+    /// </summary>
+    internal static string DescribeConcurrency(WorkflowOptions options)
+    {
+        if (options.Tuner == null)
+        {
+            return options.MaxConcurrentActivities is int maxActivities
+                ? string.Create(CultureInfo.InvariantCulture, $"{options.MaxConcurrent} (activities: {maxActivities})")
+                : options.MaxConcurrent.ToString(CultureInfo.InvariantCulture);
+        }
+
+        var tuner = options.Tuner;
+        if (tuner.WorkflowTaskSlotSupplier is ResourceBasedSlotSupplier wfRb
+            && tuner.ActivityTaskSlotSupplier is ResourceBasedSlotSupplier
+            && tuner.LocalActivitySlotSupplier is ResourceBasedSlotSupplier
+            && tuner.NexusTaskSlotSupplier is ResourceBasedSlotSupplier)
+        {
+            var memPct = Math.Round(wfRb.TunerOptions.TargetMemoryUsage * 100, MidpointRounding.AwayFromZero);
+            var cpuPct = Math.Round(wfRb.TunerOptions.TargetCpuUsage * 100, MidpointRounding.AwayFromZero);
+            return string.Create(CultureInfo.InvariantCulture, $"Tuner (ResourceBased: mem {memPct:0}%, cpu {cpuPct:0}%)");
+        }
+
+        if (tuner.WorkflowTaskSlotSupplier is FixedSizeSlotSupplier wfFixed
+            && tuner.ActivityTaskSlotSupplier is FixedSizeSlotSupplier actFixed
+            && tuner.LocalActivitySlotSupplier is FixedSizeSlotSupplier
+            && tuner.NexusTaskSlotSupplier is FixedSizeSlotSupplier)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"Tuner (FixedSize: wf {wfFixed.SlotCount}, act {actFixed.SlotCount})");
+        }
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"Tuner (wf: {DescribeSlotSupplier(tuner.WorkflowTaskSlotSupplier)}, act: {DescribeSlotSupplier(tuner.ActivityTaskSlotSupplier)})");
+    }
+
+    private static string DescribeSlotSupplier(SlotSupplier? supplier) => supplier switch
+    {
+        null => "None",
+        ResourceBasedSlotSupplier => "ResourceBased",
+        FixedSizeSlotSupplier fixedSupplier => string.Create(CultureInfo.InvariantCulture, $"Fixed({fixedSupplier.SlotCount})"),
+        CustomSlotSupplier customSupplier => customSupplier.GetType().Name,
+        _ => supplier.GetType().Name
+    };
 
     /// <summary>
     /// Gets the tenant ID for non-system-scoped agents, or null for system-scoped agents.

@@ -637,7 +637,7 @@ public class WorkflowCollection
             Console.ForegroundColor = ConsoleColor.Yellow;
             Console.Write("Concurrency: ");
             Console.ForegroundColor = ConsoleColor.Green;
-            Console.WriteLine(workflow.Workers);
+            Console.WriteLine(XiansWorkflow.DescribeConcurrency(workflow.Options));
             Console.ResetColor();
             
             // Add spacing between workflows (except after the last one)
