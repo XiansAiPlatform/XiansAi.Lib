@@ -152,7 +152,81 @@ high-water mark it recovers from.
 **Tuning.** Lowering it trades memory for CPU and server load — an evicted execution is replayed from
 history the next time a task arrives for it. Raise it for a worker with few, long-lived workflows; lower it
 for one facing many short-lived executions under a tight memory limit. Values below `MaxConcurrent` are
-raised to it, since a cache smaller than the number of tasks in flight would thrash on every one of them.
+raised to it when `Tuner` is not set, since a cache smaller than the number of tasks in flight would thrash
+on every one of them. When `Tuner` is set, positive `MaxCachedWorkflows` values are passed through unchanged
+so tight container limits are not silently raised to the unused `MaxConcurrent` default.
+
+### Dynamic Concurrency & Resource-Based Tuning (`WorkerTuner`)
+
+By default, each worker uses fixed concurrency limits (`MaxConcurrent`, mapped to
+`TemporalWorkerOptions.MaxConcurrentWorkflowTasks`, and optionally `MaxConcurrentActivities` for
+activity tasks). For workloads with highly variable memory and CPU footprints — such as multi-tenant
+LLM and tool-calling agents running on container-limited Kubernetes pods — fixed limits either risk
+OOM kills during traffic bursts or leave pods underutilized when headroom is available.
+
+`WorkflowOptions.Tuner` exposes Temporal's `Temporalio.Worker.Tuning.WorkerTuner` directly, allowing
+workers to apply backpressure **before** accepting tasks from the Temporal task queue. Unaccepted
+tasks stay queued in Temporal until capacity frees up or Kubernetes autoscaling (HPA / KEDA) adds
+more agent pods.
+
+#### Resource-Based Tuning (`WorkerTuner.CreateResourceBased`)
+
+Temporal's built-in resource-based tuner dynamically adjusts workflow and activity slots based on
+live host/container CPU and memory utilization:
+
+```csharp
+using Temporalio.Worker.Tuning;
+using Xians.Lib.Agents.Workflows.Models;
+
+agent.Workflows.DefineSupervisor(new WorkflowOptions
+{
+    MaxCachedWorkflows = 100,
+    Tuner = WorkerTuner.CreateResourceBased(
+        targetMemoryUsage: 0.75,
+        targetCpuUsage: 0.80,
+        workflowOptions: new ResourceBasedSlotSupplierOptions(
+            MinimumSlots: 2,
+            MaximumSlots: 50,
+            RampThrottle: TimeSpan.FromMilliseconds(50)),
+        activityOptions: new ResourceBasedSlotSupplierOptions(
+            MinimumSlots: 2,
+            MaximumSlots: 25,
+            RampThrottle: TimeSpan.FromMilliseconds(50)))
+});
+```
+
+#### Custom Slot Suppliers (`CustomSlotSupplier`)
+
+For custom backpressure or autoscaling signals (for example, integrating with
+`Microsoft.Extensions.Diagnostics.ResourceMonitoring`, tracking pod-wide slot saturation across
+multiple workflows, or emitting OpenTelemetry metrics for HPA / KEDA), construct a `WorkerTuner`
+with your own `CustomSlotSupplier` implementation:
+
+```csharp
+using Temporalio.Worker.Tuning;
+
+var tuner = new WorkerTuner(
+    workflowTaskSlotSupplier: myWorkflowSlotSupplier,
+    activityTaskSlotSupplier: myActivitySlotSupplier,
+    localActivitySlotSupplier: new FixedSizeSlotSupplier(20),
+    nexusTaskSlotSupplier: new FixedSizeSlotSupplier(20));
+
+agent.Workflows.DefineSupervisor(new WorkflowOptions
+{
+    MaxCachedWorkflows = 50,
+    Tuner = tuner
+});
+```
+
+#### Mutual Exclusivity & Fixed-Size Limits
+
+- Temporal's `TemporalWorkerOptions.Tuner` is **mutually exclusive** with `MaxConcurrentWorkflowTasks`,
+  `MaxConcurrentActivities`, `MaxConcurrentLocalActivities`, and `MaxConcurrentNexusTasks`.
+- When `WorkflowOptions.Tuner` is set, it takes precedence and none of the fixed `MaxConcurrent*`
+  properties are set on `TemporalWorkerOptions`. If `MaxConcurrent` or `MaxConcurrentActivities` was
+  also explicitly configured alongside `Tuner`, a warning is logged and the fixed limits are ignored.
+- When `WorkflowOptions.Tuner` is `null` (the default), `MaxConcurrent` and the optional
+  `MaxConcurrentActivities` apply as fixed limits, preserving full backward compatibility.
 
 ## Worker Lifecycle
 

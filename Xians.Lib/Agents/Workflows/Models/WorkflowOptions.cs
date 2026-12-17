@@ -1,3 +1,5 @@
+using Temporalio.Worker.Tuning;
+
 namespace Xians.Lib.Agents.Workflows.Models;
 
 /// <summary>
@@ -13,6 +15,11 @@ public class WorkflowOptions
 
     // Only set to true when agent code explicitly assigns MessageActivityExecution.
     private bool _isMessageActivityExecutionExplicitlySet;
+
+    private int _maxConcurrent = 100;
+
+    // Only set to true when agent code explicitly assigns MaxConcurrent.
+    private bool _isMaxConcurrentExplicitlySet;
 
     public MessageActivityExecutionOptions MessageActivityExecution
     {
@@ -31,10 +38,52 @@ public class WorkflowOptions
     public bool IsMessageActivityExecutionExplicitlySet => _isMessageActivityExecutionExplicitlySet;
 
     /// <summary>
-    /// Maximum number of concurrent workflow task executions.
-    /// Default is 100 (Temporal's default).
+    /// Indicates whether <see cref="MaxConcurrent"/> was explicitly assigned by agent code.
     /// </summary>
-    public int MaxConcurrent { get; set; } = 100;
+    internal bool IsMaxConcurrentExplicitlySet => _isMaxConcurrentExplicitlySet;
+
+    /// <summary>
+    /// Maximum number of concurrent workflow task executions when <see cref="Tuner"/> is not set.
+    /// Default is 100 (Temporal's default).
+    /// Ignored when <see cref="Tuner"/> is configured, since Temporal's worker tuner is mutually
+    /// exclusive with fixed <c>MaxConcurrent*</c> limits.
+    /// </summary>
+    public int MaxConcurrent
+    {
+        get => _maxConcurrent;
+        set
+        {
+            _maxConcurrent = value;
+            _isMaxConcurrentExplicitlySet = true;
+        }
+    }
+
+    /// <summary>
+    /// Optional maximum number of concurrent activity executions when <see cref="Tuner"/> is not set.
+    /// When <see langword="null"/> (the default), Temporal applies its default of 100.
+    /// Must be at least 1 when specified without a <see cref="Tuner"/>.
+    /// Ignored when <see cref="Tuner"/> is configured, since Temporal's worker tuner is mutually
+    /// exclusive with fixed <c>MaxConcurrent*</c> limits.
+    /// </summary>
+    public int? MaxConcurrentActivities { get; set; }
+
+    /// <summary>
+    /// Optional Temporal worker tuner controlling dynamic or custom slot allocation for workflow tasks,
+    /// activity tasks, local activities, and Nexus tasks.
+    /// <para>
+    /// Use <see cref="WorkerTuner.CreateResourceBased"/> to adjust concurrency automatically from live
+    /// CPU and memory utilization, <see cref="WorkerTuner.CreateFixedSize"/> for explicit per-slot-type
+    /// caps, or construct a <see cref="WorkerTuner"/> with one or more <see cref="CustomSlotSupplier"/>
+    /// implementations (for example backed by host resource monitoring or custom autoscaling metrics).
+    /// </para>
+    /// <para>
+    /// Because Temporal's <c>TemporalWorkerOptions.Tuner</c> is mutually exclusive with fixed
+    /// <c>MaxConcurrent*</c> limits, setting <see cref="Tuner"/> takes precedence over
+    /// <see cref="MaxConcurrent"/> and <see cref="MaxConcurrentActivities"/> — those fixed limits are
+    /// not passed to the Temporal worker.
+    /// </para>
+    /// </summary>
+    public WorkerTuner? Tuner { get; set; }
 
     /// <summary>
     /// Maximum history length before ContinueAsNew is triggered.
@@ -65,8 +114,10 @@ public class WorkflowOptions
     /// The trade-off when lowering this is CPU and server load, not correctness: an evicted execution is
     /// replayed from history the next time a task arrives for it. Raise it for a worker with few, long-lived
     /// workflows; lower it for one facing many short-lived executions under a tight memory limit. Values
-    /// between 1 and <see cref="MaxConcurrent"/> are raised to <see cref="MaxConcurrent"/>, since a non-zero
-    /// cache smaller than the number of tasks in flight would thrash on every one of them.
+    /// between 1 and <see cref="MaxConcurrent"/> are raised to <see cref="MaxConcurrent"/> when
+    /// <see cref="Tuner"/> is not set, since a non-zero cache smaller than the number of tasks in flight
+    /// would thrash on every one of them. When <see cref="Tuner"/> is set, positive values are passed
+    /// through unchanged instead of being raised to the unused <see cref="MaxConcurrent"/> default.
     /// </para>
     /// <para>
     /// Set to <c>0</c> to disable sticky execution entirely. Nothing is cached, so nothing is retained and a
@@ -106,7 +157,8 @@ public class WorkflowOptions
     {
         var clone = new WorkflowOptions
         {
-            MaxConcurrent = MaxConcurrent,
+            MaxConcurrentActivities = MaxConcurrentActivities,
+            Tuner = Tuner,
             MaxHistoryLength = MaxHistoryLength,
             MaxCachedWorkflows = MaxCachedWorkflows,
             Activable = Activable,
@@ -114,7 +166,9 @@ public class WorkflowOptions
             GracefulShutdownTimeout = GracefulShutdownTimeout
         };
 
-        // Copy backing fields without invoking the setter (so the explicit assignment flag is preserved).
+        // Copy backing fields without invoking setters (so explicit assignment flags are preserved).
+        clone._maxConcurrent = _maxConcurrent;
+        clone._isMaxConcurrentExplicitlySet = _isMaxConcurrentExplicitlySet;
         clone._messageActivityExecution = MessageActivityExecution.Clone();
         clone._isMessageActivityExecutionExplicitlySet = _isMessageActivityExecutionExplicitlySet;
 
