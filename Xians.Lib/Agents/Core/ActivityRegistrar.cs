@@ -10,6 +10,7 @@ using Xians.Lib.Temporal.Workflows.Tasks;
 using Xians.Lib.Temporal.Workflows.Usage;
 using Xians.Lib.Temporal.Workflows.Secrets;
 using Xians.Lib.Temporal.Workflows.Webhooks;
+using Xians.Lib.Temporal.Workflows.Contacts;
 
 namespace Xians.Lib.Agents.Core;
 
@@ -115,6 +116,13 @@ internal class ActivityRegistrar
                 "WebhookActivities",
                 () => new WebhookActivities(_agent),
                 typeof(WebhookActivities));
+
+            registeredCount += TryRegisterActivity(
+                workerOptions,
+                workflowType,
+                "ContactActivities",
+                () => new ContactActivities(_agent),
+                typeof(ContactActivities));
         }
         else if (_agent.Options?.LocalMode == true)
         {
@@ -133,7 +141,7 @@ internal class ActivityRegistrar
         else
         {
             _logger.LogWarning(
-                "HTTP service not available for workflow '{WorkflowType}' - Message, Knowledge, Document, Activation, Secret Vault, and Webhook activities will not be registered",
+                "HTTP service not available for workflow '{WorkflowType}' - Message, Knowledge, Document, Activation, Secret Vault, Webhook, and Contact activities will not be registered",
                 workflowType);
         }
 

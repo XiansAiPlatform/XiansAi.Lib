@@ -21,6 +21,7 @@ Welcome to the Xians.Lib documentation! This library provides robust HTTP and Te
 - **[Temporal Client Guide](TemporalClient.md)** - Comprehensive Temporal client usage and best practices
 - **[Knowledge Guide](Knowledge.md)** - Store and manage agent knowledge (prompts, configs, docs)
 - **[Secret Vault](SecretVault.md)** - Secure key-value secrets with tenant/agent/user scope (builder pattern, CRUD)
+- **[Contacts](Contacts.md)** - Email the tenant's notification contacts
 - **[Agent-to-Agent (A2A) Communication](A2A.md)** - Enable multi-agent collaboration and workflow orchestration
 - **[Caching Guide](Caching.md)** - Improve performance with automatic caching
 - **[System-Scoped Agents](SystemScopedAgents.md)** - Multi-tenant agent architecture and tenant isolation

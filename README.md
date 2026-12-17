@@ -177,6 +177,7 @@ Full guides are in [`Xians.Lib/docs/`](Xians.Lib/docs/):
 | [Scheduling](Xians.Lib/docs/Scheduling.md) | Cron and interval scheduling |
 | [HITL Tasks](Xians.Lib/docs/HITL_Tasks.md) | Human-in-the-loop tasks |
 | [Secret Vault](Xians.Lib/docs/SecretVault.md) | Secret management |
+| [Contacts](Xians.Lib/docs/Contacts.md) | Email the tenant's notification contacts |
 | [Multi-Tenancy](Xians.Lib/docs/Multi-tenancy.md) | Multi-tenant architecture |
 | [A2A](Xians.Lib/docs/A2A.md) | Agent-to-agent communication |
 | [Documents](Xians.Lib/docs/Documents.md) | Document handling |
