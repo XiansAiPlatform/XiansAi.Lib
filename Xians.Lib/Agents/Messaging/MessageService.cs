@@ -58,6 +58,12 @@ internal class MessageService
                       $"&pageSize={fetchSize}" +
                       $"&scope={Uri.EscapeDataString(request.Scope ?? string.Empty)}";
 
+        // Only sent when asked for, so a caller that names no types gets exactly what it got before.
+        if (request.IncludeTypes is { Count: > 0 })
+        {
+            endpoint += $"&includeTypes={Uri.EscapeDataString(string.Join(",", request.IncludeTypes.Distinct()))}";
+        }
+
         _logger.LogDebug("Fetching message history from {Endpoint}", endpoint);
 
         // Create HTTP request with tenant header
@@ -88,12 +94,17 @@ internal class MessageService
             return new List<DbMessage>();
         }
 
-        // For page 1, drop the latest message (the current message being processed)
-        if (request.Page == 1 && messages.Count > 0)
+        // For page 1, drop the latest message (the current message being processed).
+        // Tool-call records carry no request id and are never the current message, so they are
+        // neither picked as the latest nor dropped with it.
+        var latestMessage = request.Page == 1
+            ? messages.Where(m => !ToolCallRecord.IsToolCall(m)).OrderByDescending(m => m.CreatedAt).FirstOrDefault()
+            : null;
+        if (latestMessage != null)
         {
-            // Remove the most recent message by timestamp
-            var latestMessage = messages.OrderByDescending(m => m.CreatedAt).First();
-            messages = messages.Where(m => m.RequestId != latestMessage.RequestId).ToList();
+            messages = messages
+                .Where(m => ToolCallRecord.IsToolCall(m) || m.RequestId != latestMessage.RequestId)
+                .ToList();
             
             _logger.LogDebug(
                 "Message history fetched - (page 1): {Count} messages (dropped latest message)",
@@ -177,6 +188,94 @@ internal class MessageService
                 throw; // Re-throw after exhausting retries
             }
         }
+    }
+
+    /// <summary>
+    /// Stores one tool-call record in the participant's conversation. Storing the same call id again
+    /// replaces the record.
+    /// </summary>
+    /// <exception cref="ToolCallTooLargeException">The arguments and result exceed the platform's size cap.</exception>
+    /// <exception cref="ArgumentException">The platform rejected the record as invalid.</exception>
+    public async Task SendToolCallAsync(
+        SendToolCallRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ValidationHelper.ValidateNotNull(request, nameof(request));
+        ValidationHelper.ValidateRequired(request.ParticipantId, nameof(request.ParticipantId));
+        ValidationHelper.ValidateRequired(request.WorkflowId, nameof(request.WorkflowId));
+        ValidationHelper.ValidateRequired(request.WorkflowType, nameof(request.WorkflowType));
+        ValidationHelper.ValidateRequired(request.TenantId, nameof(request.TenantId));
+        ValidationHelper.ValidateRequired(request.CallId, nameof(request.CallId));
+        ValidationHelper.ValidateRequired(request.ToolName, nameof(request.ToolName));
+
+        var payload = new
+        {
+            participantId = request.ParticipantId,
+            workflowId = request.WorkflowId,
+            workflowType = request.WorkflowType,
+            scope = request.Scope,
+            callId = request.CallId,
+            toolName = request.ToolName,
+            arguments = request.Arguments,
+            result = request.Result
+        };
+        var endpoint = $"{WorkflowConstants.ApiEndpoints.ConversationOutbound}/tool-call";
+
+        const int maxRetries = 3;
+        for (var attempt = 1; ; attempt++)
+        {
+            using var httpRequest = new HttpRequestMessage(HttpMethod.Post, endpoint);
+            httpRequest.Content = JsonContent.Create(payload);
+            httpRequest.Headers.TryAddWithoutValidation(WorkflowConstants.Headers.TenantId, request.TenantId);
+
+            var response = await _httpClient.SendAsync(httpRequest, cancellationToken);
+            if (response.IsSuccessStatusCode)
+            {
+                // Never log the arguments or the result.
+                _logger.LogDebug("Tool-call record stored: CallId={CallId}, ToolName={ToolName}", request.CallId, request.ToolName);
+                return;
+            }
+
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            var error = ExtractErrorMessage(body);
+            _logger.LogWarning(
+                "Tool-call record rejected: CallId={CallId}, ToolName={ToolName}, StatusCode={StatusCode}, Error={Error}",
+                request.CallId, request.ToolName, response.StatusCode, error);
+
+            switch (response.StatusCode)
+            {
+                case System.Net.HttpStatusCode.RequestEntityTooLarge:
+                    throw new ToolCallTooLargeException(request.CallId, error);
+                case System.Net.HttpStatusCode.BadRequest:
+                    throw new ArgumentException($"Tool-call record rejected: {error}");
+                case System.Net.HttpStatusCode.TooManyRequests when attempt < maxRetries:
+                    var delaySeconds = Math.Min(ExtractRetryAfterSeconds(response, body), 120);
+                    await Task.Delay(TimeSpan.FromSeconds(delaySeconds), cancellationToken);
+                    continue;
+                default:
+                    throw new HttpRequestException($"Failed to store tool-call record. Status: {response.StatusCode}");
+            }
+        }
+    }
+
+    /// <summary>Reads <c>{"error": "..."}</c> from a platform error response, or returns the body.</summary>
+    private static string ExtractErrorMessage(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("error", out var error)
+                && error.ValueKind == JsonValueKind.String)
+            {
+                return error.GetString() ?? body;
+            }
+        }
+        catch (JsonException)
+        {
+            // Not JSON; use the body as it is.
+        }
+        return body;
     }
 
     /// <summary>

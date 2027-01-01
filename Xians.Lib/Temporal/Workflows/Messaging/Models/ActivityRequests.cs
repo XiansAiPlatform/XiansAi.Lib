@@ -89,6 +89,29 @@ public class GetMessageHistoryRequest
     public required string TenantId { get; set; }
     public int Page { get; set; } = 1;
     public int PageSize { get; set; } = 10;
+
+    /// <summary>
+    /// Message types to return. Null or empty sends the request without <c>includeTypes</c>, so the
+    /// server returns what it always has (every type except tool-call records).
+    /// </summary>
+    public List<HistoryMessageType>? IncludeTypes { get; set; }
+}
+
+/// <summary>
+/// Request object for storing one tool-call record in the participant's conversation.
+/// Storing the same <see cref="CallId"/> again in the conversation replaces the record.
+/// </summary>
+public class SendToolCallRequest
+{
+    public required string ParticipantId { get; set; }
+    public required string WorkflowId { get; set; }
+    public required string WorkflowType { get; set; }
+    public string? Scope { get; set; }
+    public required string TenantId { get; set; }
+    public required string CallId { get; set; }
+    public required string ToolName { get; set; }
+    public object? Arguments { get; set; }
+    public object? Result { get; set; }
 }
 
 /// <summary>

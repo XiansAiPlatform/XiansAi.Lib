@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Temporalio.Workflows;
 
 namespace Xians.Lib.Temporal.Workflows.Messaging.Models;
@@ -65,6 +66,21 @@ public class DbMessage
     public required string WorkflowId { get; set; }
     public required string WorkflowType { get; set; }
     public string? RequestId { get; set; }
+
+    /// <summary>
+    /// The message type as the server names it, for example <c>Chat</c>, <c>Tool</c>, <c>Reasoning</c>
+    /// or <c>ToolCall</c>. Null only for messages stored before the platform recorded a type.
+    /// </summary>
+    public string? MessageType { get; set; }
+
+    /// <summary>The call id of a tool-call record; null for every other message.</summary>
+    public string? ToolCallId { get; set; }
+
+    /// <summary>
+    /// The tool call this message records when <see cref="MessageType"/> is <c>ToolCall</c>; otherwise null.
+    /// </summary>
+    [JsonIgnore]
+    public ToolCallRecord? ToolCall => ToolCallRecord.FromMessage(this);
 }
 
 

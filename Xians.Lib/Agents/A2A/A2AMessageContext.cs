@@ -153,6 +153,23 @@ public class A2AMessageContext : UserMessageContext
     }
 
     /// <summary>
+    /// Chat history is not available for A2A messages, whatever types are asked for.
+    /// </summary>
+    public override Task<List<DbMessage>> GetChatHistoryAsync(
+        int page, int pageSize, IReadOnlyCollection<HistoryMessageType>? includeTypes)
+    {
+        return GetChatHistoryAsync(page, pageSize);
+    }
+
+    /// <summary>
+    /// Tool-call records are not supported for A2A messages, which have no conversation to store them in.
+    /// </summary>
+    public override Task SendToolCallAsync(string callId, string toolName, object? arguments, object? result = null)
+    {
+        throw new NotSupportedException("Storing tool-call records is not supported for A2A messages.");
+    }
+
+    /// <summary>
     /// Task IDs are not available for A2A messages.
     /// Returns null since A2A messages are stateless one-off requests.
     /// </summary>

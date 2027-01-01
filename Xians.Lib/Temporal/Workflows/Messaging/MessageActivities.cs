@@ -397,6 +397,24 @@ public class MessageActivities
     }
 
     /// <summary>
+    /// Stores one tool-call record for the agent's own history.
+    /// Delegates to shared MessageService. A size-cap rejection is a non-retryable
+    /// <see cref="Xians.Lib.Agents.Messaging.ToolCallTooLargeException"/>.
+    /// </summary>
+    [Activity]
+    public async Task SendToolCallAsync(SendToolCallRequest request)
+    {
+        try
+        {
+            await _messageService.SendToolCallAsync(request);
+        }
+        catch (ArgumentException ex)
+        {
+            throw AsNonRetryable(ex);
+        }
+    }
+
+    /// <summary>
     /// Uploads any inline file bytes to the platform and sends an outbound File message
     /// referencing them.
     /// Delegates to shared MessageService.
@@ -707,7 +725,16 @@ public class ActivityUserMessageContext : UserMessageContext
     /// For system-scoped agents, uses tenant ID from workflow context.
     /// Delegates to shared MessageService.
     /// </summary>
-    public override async Task<List<DbMessage>> GetChatHistoryAsync(int page = 1, int pageSize = 10)
+    public override Task<List<DbMessage>> GetChatHistoryAsync(int page = 1, int pageSize = 10)
+    {
+        return GetChatHistoryAsync(page, pageSize, includeTypes: null);
+    }
+
+    /// <summary>
+    /// Retrieves history of the given message types via HTTP instead of workflow activity.
+    /// </summary>
+    public override async Task<List<DbMessage>> GetChatHistoryAsync(
+        int page, int pageSize, IReadOnlyCollection<HistoryMessageType>? includeTypes)
     {
         var request = new GetMessageHistoryRequest
         {
@@ -717,9 +744,32 @@ public class ActivityUserMessageContext : UserMessageContext
             Scope = _scope,
             TenantId = _tenantId,
             Page = page,
-            PageSize = pageSize
+            PageSize = pageSize,
+            IncludeTypes = includeTypes is { Count: > 0 } ? includeTypes.ToList() : null
         };
         return await _messageService.GetHistoryAsync(request);
+    }
+
+    /// <summary>
+    /// Stores a tool-call record via HTTP instead of workflow activity.
+    /// </summary>
+    public override async Task SendToolCallAsync(string callId, string toolName, object? arguments, object? result = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(callId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
+
+        await _messageService.SendToolCallAsync(new SendToolCallRequest
+        {
+            ParticipantId = _participantId,
+            WorkflowId = _workflowId,
+            WorkflowType = _workflowType,
+            Scope = _scope,
+            TenantId = _tenantId,
+            CallId = callId,
+            ToolName = toolName,
+            Arguments = arguments,
+            Result = result
+        });
     }
 
     /// <summary>

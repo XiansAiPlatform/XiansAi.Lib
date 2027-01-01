@@ -110,6 +110,60 @@ workflow.OnUserMessage(async (context) =>
 });
 ```
 
+Each message carries its `MessageType` (`Chat`, `Tool`, `Reasoning`, …). Called as above, the history holds
+every type except tool-call records, the same as before tool-call records existed.
+
+### Remembering Tool Calls
+
+A model that called tools on an earlier turn cannot see those calls on the next one unless the agent stores
+them. `SendToolCallAsync` stores one call (id, tool name, arguments, result) in the conversation. Users
+never see it; it is for the agent's own history.
+
+```csharp
+// After the tool ran. Storing the same callId again replaces the record, so you can store the
+// call first and add the result later, and a retried activity does not create a duplicate.
+await context.SendToolCallAsync(toolCall.Id, "create_bookings", toolCall.Arguments, bookingResult);
+```
+
+Read the records back by naming the types you want. Messages of all requested types come back in one list,
+newest first, and `pageSize` counts all of them:
+
+```csharp
+var history = await context.GetChatHistoryAsync(1, 20,
+    [HistoryMessageType.Chat, HistoryMessageType.ToolCall]);
+
+foreach (var message in history)
+{
+    if (message.ToolCall is { } call)
+    {
+        // call.CallId, call.ToolName, call.Arguments and call.Result, exactly as stored.
+        // Convert them into your model provider's tool-call and tool-result messages.
+    }
+    else
+    {
+        // A chat message: message.Direction, message.Text
+    }
+}
+```
+
+Arguments and result together may not exceed the platform's size cap (64 KB by default). A larger record is
+not stored and throws `ToolCallTooLargeException`, in workflow code and in activities alike:
+
+```csharp
+try
+{
+    await context.SendToolCallAsync(id, name, arguments, result);
+}
+catch (ToolCallTooLargeException ex)
+{
+    // ex.MaxBytes is the cap. Store a trimmed result instead.
+    await context.SendToolCallAsync(id, name, arguments, new { truncated = true, summary = Summarize(result) });
+}
+```
+
+Tool-call records are kept as long as chat messages and are deleted with the conversation. A2A contexts have
+no conversation, so `SendToolCallAsync` throws `NotSupportedException` there.
+
 ### Accessing Knowledge
 
 Read agent knowledge (prompts, configs, instructions):
